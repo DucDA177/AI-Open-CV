@@ -3,6 +3,8 @@ import streamlit as st
 from typing import Dict, List
 from openai_client import build_chat_system_prompt, call_openai_chat, call_openai_chat_batched, call_openai_chat_with_functions
 from chatbot.file_utils import extract_text_from_upload
+from chatbot.rag.chains import create_rag_chatbot
+from chatbot.functions.enhanced_functions import EnhancedFunctionCalling
 
 def initialize_chat_session():
     if "chat_messages" not in st.session_state:
@@ -29,8 +31,61 @@ def get_user_context():
         "jd_text": st.session_state.get("jd_text", "")
     }
 
-def process_ai_response():
-    """Process AI response for quick action buttons"""
+def initialize_rag_system():
+    """Initialize RAG system if not already initialized"""
+    if "rag_chatbot" not in st.session_state:
+        with st.spinner("🔄 Đang khởi tạo hệ thống RAG..."):
+            try:
+                st.session_state.rag_chatbot = create_rag_chatbot()
+                st.session_state.enhanced_functions = EnhancedFunctionCalling()
+                st.success("✅ Hệ thống RAG đã sẵn sàng!")
+            except Exception as e:
+                st.error(f"❌ Lỗi khởi tạo RAG: {e}")
+                return False
+    return True
+
+def process_ai_response_rag():
+    """Process AI response using RAG system for intelligent responses"""
+    # Initialize RAG system
+    if not initialize_rag_system():
+        # Fallback to basic processing if RAG fails
+        return process_ai_response_basic()
+    
+    # Get the last user message
+    if not st.session_state.chat_messages:
+        return
+    
+    last_user_message = st.session_state.chat_messages[-1]["content"]
+    user_context = get_user_context()
+    
+    # Process with RAG system
+    with st.spinner("🔍 Đang tìm kiếm thông tin chuyên sâu..."):
+        try:
+            result = st.session_state.rag_chatbot.process_query(last_user_message, user_context)
+            
+            if result["success"]:
+                # Format response with sources
+                response = result["answer"]
+                if result["sources"]:
+                    response += f"\n\n📚 **Nguồn tham khảo:**"
+                    for i, source in enumerate(result["sources"][:3]):  # Show top 3 sources
+                        response += f"\n- {source['title']} ({source['type']})"
+                
+                add_chat_message("assistant", response)
+            else:
+                # Fallback to basic processing if RAG fails
+                process_ai_response_basic()
+                
+        except Exception as e:
+            st.error(f"Lỗi xử lý RAG: {e}")
+            # Fallback to basic processing
+            process_ai_response_basic()
+    
+    # Refresh to show new messages immediately
+    st.rerun()
+
+def process_ai_response_basic():
+    """Process AI response using basic OpenAI (fallback)"""
     # Prepare context for AI
     user_context = get_user_context()
     context_info = ""
@@ -58,6 +113,10 @@ def process_ai_response():
     
     # Refresh to show new messages immediately
     st.rerun()
+
+def process_ai_response():
+    """Process AI response - uses RAG system by default"""
+    return process_ai_response_rag()
 
 def render_floating_chat():
     """Render floating chat button and interface using Streamlit components"""
@@ -205,33 +264,8 @@ def render_floating_chat():
                     # Add user message
                     add_chat_message("user", user_input)
                     
-                    # Prepare context for AI
-                    user_context = get_user_context()
-                    context_info = ""
-                    if user_context["full_name"]:
-                        context_info += f"\n\nThông tin người dùng:\n- Tên: {user_context['full_name']}"
-                    if user_context["skills"]:
-                        context_info += f"\n- Kỹ năng: {', '.join(user_context['skills'])}"
-                    if user_context["jd_text"]:
-                        context_info += f"\n- JD hiện tại: {user_context['jd_text'][:200]}..."
-                    
-                    # Prepare messages for OpenAI
-                    messages = [
-                        {"role": "system", "content": build_chat_system_prompt() + context_info}
-                    ]
-                    
-                    # Add conversation history (last 5 exchanges)
-                    recent_messages = st.session_state.chat_messages[-10:]  # Last 5 exchanges
-                    for msg in recent_messages:
-                        messages.append({"role": msg["role"], "content": msg["content"]})
-                    
-                    # Get AI response using batched call for better performance
-                    with st.spinner("Trợ lý đang suy nghĩ..."):
-                        ai_response = call_openai_chat_batched(messages)
-                        add_chat_message("assistant", ai_response)
-                    
-                    # Refresh to show new messages immediately
-                    st.rerun()
+                    # Process with RAG system
+                    process_ai_response()
             
             # Close button
             if st.button("Đóng trợ lý", key="close_chat"):
@@ -353,30 +387,5 @@ def render_chat_interface():
                 # Add user message
                 add_chat_message("user", user_input)
                 
-                # Prepare context for AI
-                user_context = get_user_context()
-                context_info = ""
-                if user_context["full_name"]:
-                    context_info += f"\n\nThông tin người dùng:\n- Tên: {user_context['full_name']}"
-                if user_context["skills"]:
-                    context_info += f"\n- Kỹ năng: {', '.join(user_context['skills'])}"
-                if user_context["jd_text"]:
-                    context_info += f"\n- JD hiện tại: {user_context['jd_text'][:200]}..."
-                
-                # Prepare messages for OpenAI
-                messages = [
-                    {"role": "system", "content": build_chat_system_prompt() + context_info}
-                ]
-                
-                # Add conversation history (last 5 exchanges)
-                recent_messages = st.session_state.chat_messages[-10:]  # Last 5 exchanges
-                for msg in recent_messages:
-                    messages.append({"role": msg["role"], "content": msg["content"]})
-                
-                # Get AI response using batched call for better performance
-                with st.spinner("Trợ lý đang suy nghĩ..."):
-                    ai_response = call_openai_chat_batched(messages)
-                    add_chat_message("assistant", ai_response)
-                
-                # Refresh to show new messages immediately
-                st.rerun()
+                # Process with RAG system
+                process_ai_response()
